@@ -120,10 +120,7 @@ int addNodes(std::string link, std::vector<Proxy> &allNodes, int groupID,
   }
 
   writeLog(LOG_TYPE_INFO, "Received Link.");
-  // Client import links carry the subscription URL in their url argument.
-  if (startsWith(link, "surge:///install-config") ||
-      startsWith(link, "clash://install-config") ||
-      startsWith(link, "mihomo://install-config"))
+  if (isInstallConfigLink(link))
     link = urlDecode(getUrlArg(link, "url"));
 
   if (startsWith(link, "https://t.me/socks") || startsWith(link, "tg://socks"))

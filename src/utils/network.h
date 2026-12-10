@@ -17,4 +17,11 @@ inline bool isLink(const std::string &url)
     return startsWith(url, "https://") || startsWith(url, "http://") || startsWith(url, "data:");
 }
 
+// Client import links carry a subscription URL in their url argument.
+inline bool isInstallConfigLink(const std::string &link)
+{
+    return startsWith(link, "surge:///install-config") || startsWith(link, "clash://install-config") ||
+           startsWith(link, "mihomo://install-config");
+}
+
 #endif // NETWORK_H_INCLUDED

@@ -3825,6 +3825,10 @@ void explodeSub(std::string sub, std::vector<Proxy> &nodes) {
                 explodeSubLink(strLink, nodes);
                 continue;
             }
+            if (isInstallConfigLink(strLink)) {
+                addNestedSubNodes(strLink, nodes);
+                continue;
+            }
             explode(strLink, node);
             if (node.Type == ProxyType::Unknown) {
                 continue;
