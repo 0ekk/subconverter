@@ -2,6 +2,7 @@
 #include <map>
 
 #include "utils/base64/base64.h"
+#include "utils/defer.h"
 #include "utils/ini_reader/ini_reader.h"
 #include "utils/network.h"
 #include "utils/rapidjson_extra.h"
@@ -3629,11 +3630,21 @@ void explode(const std::string &link, Proxy &node) {
         explodeHTTPSub(link, node);
 }
 
-void explodeSubLink(std::string link, std::vector<Proxy> &nodes) {
-    link.erase(0, 6);
-    if (!(startsWith(link, "http://") || startsWith(link, "https://"))) {
-        link = urlSafeBase64Decode(link);
+namespace {
+// sub:// links and http proxy-providers can point at each other; this caps how deep nested fetches go.
+constexpr int MAX_NESTED_SUB_DEPTH = 3;
+
+// Downloads a nested subscription and appends its nodes.
+// TODO(tech-debt): nested fetches ignore proxy_subscription and the caller's request headers;
+// see docs/plans/2026-12-10-clash-proxy-providers.md.
+void addNestedSubNodes(const std::string &url, std::vector<Proxy> &nodes) {
+    static thread_local int depth = 0;
+    if (depth >= MAX_NESTED_SUB_DEPTH) {
+        writeLog(0, "Nested subscription depth limit reached, skipping: " + url, LOG_LEVEL_WARNING);
+        return;
     }
+    ++depth;
+    defer(--depth)
 
     std::string proxy, subInfo;
     string_array exclude_remarks, include_remarks;
@@ -3648,9 +3659,59 @@ void explodeSubLink(std::string link, std::vector<Proxy> &nodes) {
     settings.time_rules = &time_rules;
     settings.authorized = false;
 
-    if (addNodes(link, nodes, 0, settings) == -1) {
-        writeLog(0, "The following link doesn't contain any valid node info: " + link, LOG_LEVEL_WARNING);
+    if (addNodes(url, nodes, 0, settings) == -1) {
+        writeLog(0, "The following link doesn't contain any valid node info: " + url, LOG_LEVEL_WARNING);
     }
+}
+
+// Keeps only the top-level proxy sections, so YAML errors elsewhere (rules, scripts) cannot break parsing.
+std::string extractClashProxySections(const std::string &sub) {
+    std::string sections, block;
+    for (const char *key : {"Proxy", "proxies", "proxy-providers"}) {
+        if (regGetMatch(sub, "^" + std::string(key) + R"(:$\s(?:(?:^ +?.*$| *?-.*$|)\s?)+)", 1, &block) == 0)
+            sections += block + "\n";
+    }
+    return sections.empty() ? sub : sections;
+}
+
+// Expands mihomo proxy-providers into nodes grouped by provider name.
+// file providers are skipped: their path points at the publisher's disk.
+void explodeClashProviders(const Node &providers, std::vector<Proxy> &nodes) {
+    if (!providers.IsMap())
+        return;
+    for (const auto &entry : providers) {
+        const std::string name = safe_as<std::string>(entry.first);
+        const Node &provider = entry.second;
+        const std::string type = safe_as<std::string>(provider["type"]);
+        std::vector<Proxy> provider_nodes;
+        try {
+            if (type == "inline") {
+                Node payload;
+                payload["proxies"] = provider["payload"];
+                explodeClash(payload, provider_nodes);
+            } else if (type == "http") {
+                addNestedSubNodes(safe_as<std::string>(provider["url"]), provider_nodes);
+            } else {
+                writeLog(0, "Skipping proxy-provider '" + name + "' of unsupported type '" + type + "'.",
+                         LOG_LEVEL_WARNING);
+            }
+        } catch (std::exception &e) {
+            writeLog(0, "Cannot expand proxy-provider '" + name + "': " + e.what(), LOG_LEVEL_WARNING);
+        }
+        for (Proxy &x : provider_nodes) {
+            x.Group = name;
+            nodes.emplace_back(std::move(x));
+        }
+    }
+}
+} // namespace
+
+void explodeSubLink(std::string link, std::vector<Proxy> &nodes) {
+    link.erase(0, 6);
+    if (!(startsWith(link, "http://") || startsWith(link, "https://"))) {
+        link = urlSafeBase64Decode(link);
+    }
+    addNestedSubNodes(link, nodes);
 }
 
 void explodeSub(std::string sub, std::vector<Proxy> &nodes) {
@@ -3666,12 +3727,14 @@ void explodeSub(std::string sub, std::vector<Proxy> &nodes) {
 
     //try to parse as clash configuration
     try {
-        if (!processed && regFind(sub, "\"?(Proxy|proxies)\"?:")) {
-            regGetMatch(sub, R"(^(?:Proxy|proxies):$\s(?:(?:^ +?.*$| *?-.*$|)\s?)+)", 1, &sub);
-            Node yamlnode = Load(sub);
-            if (yamlnode.size() && (yamlnode["Proxy"].IsDefined() || yamlnode["proxies"].IsDefined())) {
-                explodeClash(yamlnode, nodes);
-                processed = true;
+        if (!processed && regFind(sub, "\"?(Proxy|proxies|proxy-providers)\"?:")) {
+            Node yamlnode = Load(extractClashProxySections(sub));
+            if (yamlnode.IsMap()) {
+                const bool has_proxies = yamlnode["Proxy"].IsDefined() || yamlnode["proxies"].IsDefined();
+                if (has_proxies)
+                    explodeClash(yamlnode, nodes);
+                explodeClashProviders(yamlnode["proxy-providers"], nodes);
+                processed = has_proxies || yamlnode["proxy-providers"].IsDefined();
             }
         }
     } catch (std::exception &e) {

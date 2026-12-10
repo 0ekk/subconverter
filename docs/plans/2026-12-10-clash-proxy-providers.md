@@ -1,0 +1,87 @@
+# Clash/mihomo subscriptions: expand `proxy-providers`
+
+## Plan
+
+### Rationale
+
+mihomo configs can list nodes under `proxy-providers` instead of, or in
+addition to, `proxies` (https://wiki.metacubex.one/en/config/proxy-providers/).
+subconverter only read `proxies`/`Proxy`, so nodes behind providers were
+dropped, and a config with providers only returned "No nodes were found!".
+
+### Decisions
+
+- Parse in `explodeSub` (`src/parser/subparser.cpp`), in the existing Clash
+  branch. Detection now also triggers on `proxy-providers:`.
+- `extractClashProxySections` keeps the existing approach of loading only the
+  top-level proxy sections (so YAML errors in rules or scripts cannot break
+  parsing) and adds the `proxy-providers` block. When no block-style section
+  is found, the whole content is loaded, as before. The input string is no
+  longer overwritten, so later format fallbacks see the original content.
+- Provider types:
+  - `inline`: `payload` goes through `explodeClash`.
+  - `http`: `url` is fetched through the same path as `sub://` links
+    (`addNestedSubNodes` → `addNodes`), so Clash YAML, base64 link lists and
+    every other supported format work.
+  - `file` and any other type: skipped with a warning; `path` refers to the
+    publisher's disk.
+- Nodes from a provider get `Group = <provider name>`, so `!!GROUP=<name>`
+  filters select them.
+- A provider that fails (download error, bad YAML) logs a warning; the other
+  providers are still expanded.
+- `addNestedSubNodes` takes over the body of `explodeSubLink` and caps nested
+  fetches at 3 levels with a thread-local counter. This also stops the
+  unbounded recursion a self-referencing `sub://` link could cause.
+
+### Not supported
+
+- Provider `filter`, `exclude-filter`, `exclude-type` and `override`: all
+  nodes of a provider are emitted unmodified.
+- Provider `header` and `proxy` fields.
+
+## Tech debt
+
+- What was cut: nested fetches (`sub://` links and http providers) use a
+  direct connection and subconverter's default User-Agent. They ignore
+  `proxy_subscription` and the request headers that the top-level fetch
+  forwards.
+- Why: `explodeSub` does not receive `parse_settings`; passing it through
+  changes the signatures of `explodeConfContent`/`explodeSub` and their
+  callers. The existing `sub://` path already behaved this way.
+- Known limit: a deployment that needs `proxy_subscription` to reach the
+  provider host cannot download providers. Hosts that choose the response
+  format by User-Agent may return another format for providers than for the
+  main subscription; both formats parse.
+- Replacement: pass `parse_settings` (proxy, request headers) from `addNodes`
+  through `explodeConfContent`/`explodeSub` into `addNestedSubNodes`.
+- Code marker: `TODO(tech-debt)` above `addNestedSubNodes` in
+  `src/parser/subparser.cpp`.
+
+## Implementation record
+
+### Impact
+
+- Clash/mihomo subscriptions with `proxy-providers` now yield the provider
+  nodes, after the `proxies` nodes, in provider order.
+- Configs with only `proxy-providers` no longer fail.
+- `sub://` links behave as before, except that nesting stops at 3 levels.
+
+### Verification
+
+- Baseline before the change: `make -C build` built, and
+  `tests/xhttp_vless_parse.cpp` passed.
+- New `tests/clash_proxy_providers.cpp` stubs `addNodes` in place of the
+  network. It checks that `proxies` + inline + http + file providers give 3
+  nodes with the provider names as groups, and that a self-referencing
+  provider stops after 3 fetches. Both tests pass after the change. They are
+  built by linking the test file with the objects listed in
+  `build/CMakeFiles/subconverter.dir/link.txt`, minus `main.cpp.o`,
+  `settings.cpp.o` and `nodemanip.cpp.o`, and the same libraries.
+- Live: ran `build/subconverter` against a local HTTP server and requested
+  `/sub?target=clash&list=true`:
+
+| Input | Nodes |
+|---|---|
+| `proxies` (ss) + http YAML provider + http base64 provider + inline provider + file provider | ss1, vless-reality, tuic1, b64-trojan, b64-anytls, inline-hy2; warning for the file provider |
+| `proxy-providers` only | vless-reality, tuic1 |
+| first input with `include=!!GROUP=my-inline` | inline-hy2 |
