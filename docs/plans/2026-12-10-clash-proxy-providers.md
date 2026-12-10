@@ -27,6 +27,13 @@ dropped, and a config with providers only returned "No nodes were found!".
     publisher's disk.
 - Nodes from a provider get `Group = <provider name>`, so `!!GROUP=<name>`
   filters select them.
+- `filter` and `exclude-filter` follow mihomo's `NewProxiesParser`
+  (`adapter/provider/provider.go`): both are backtick-separated regex lists
+  matched against node names. Kept nodes are ordered by filter pattern, a
+  match on any exclude pattern drops the node, and repeated names within a
+  provider are dropped (mihomo does this even without a filter). An invalid
+  regex skips the provider, as mihomo refuses to load it. Patterns run on
+  PCRE2 (`regFind`) instead of Go's regexp2.
 - A provider that fails (download error, bad YAML) logs a warning; the other
   providers are still expanded.
 - `addNestedSubNodes` takes over the body of `explodeSubLink` and caps nested
@@ -35,8 +42,8 @@ dropped, and a config with providers only returned "No nodes were found!".
 
 ### Not supported
 
-- Provider `filter`, `exclude-filter`, `exclude-type` and `override`: all
-  nodes of a provider are emitted unmodified.
+- Provider `exclude-type` and `override`: nodes are emitted without type
+  exclusion or field overrides.
 - Provider `header` and `proxy` fields.
 
 ## Tech debt
@@ -65,6 +72,9 @@ dropped, and a config with providers only returned "No nodes were found!".
   nodes, after the `proxies` nodes, in provider order.
 - Configs with only `proxy-providers` no longer fail.
 - `sub://` links behave as before, except that nesting stops at 3 levels.
+- Provider `filter` / `exclude-filter` limit and order a provider's nodes as
+  mihomo does. Repeated names inside one provider are now dropped, with or
+  without a filter.
 
 ### Verification
 
@@ -77,6 +87,11 @@ dropped, and a config with providers only returned "No nodes were found!".
   built by linking the test file with the objects listed in
   `build/CMakeFiles/subconverter.dir/link.txt`, minus `main.cpp.o`,
   `settings.cpp.o` and `nodemanip.cpp.o`, and the same libraries.
+- The same test checks filters: ``filter: "JP`HK"`` with
+  `exclude-filter: "expire"` yields JP 01, HK 01, HK 02 in that order (the
+  repeated HK 01 and the expired node are dropped), `(?i)^REMOTE` on an http
+  provider keeps only the matching node, and `filter: "("` skips the
+  provider with a warning.
 - Live: ran `build/subconverter` against a local HTTP server and requested
   `/sub?target=clash&list=true`:
 
@@ -85,3 +100,4 @@ dropped, and a config with providers only returned "No nodes were found!".
 | `proxies` (ss) + http YAML provider + http base64 provider + inline provider + file provider | ss1, vless-reality, tuic1, b64-trojan, b64-anytls, inline-hy2; warning for the file provider |
 | `proxy-providers` only | vless-reality, tuic1 |
 | first input with `include=!!GROUP=my-inline` | inline-hy2 |
+| http provider with `filter: "(?i)TUIC"` + inline provider with ``filter: "香港`日本"`` and `exclude-filter: "过期"` | tuic1, then the 香港 node, then the 日本 node; the 美国 and 过期 nodes are dropped |

@@ -20,10 +20,12 @@ static int loop_fetches = 0;
 // Stands in for the network: http proxy-providers reach this through the nested subscription fetch.
 int addNodes(std::string link, std::vector<Proxy> &nodes, int, parse_settings &) {
     if (link == REMOTE_URL) {
-        Proxy node;
-        node.Type = ProxyType::Shadowsocks;
-        node.Remark = "remote-ss";
-        nodes.push_back(node);
+        for (const char *remark : {"remote-ss", "other-ss"}) {
+            Proxy node;
+            node.Type = ProxyType::Shadowsocks;
+            node.Remark = remark;
+            nodes.push_back(node);
+        }
         return 0;
     }
     if (link == LOOP_URL) {
@@ -52,6 +54,23 @@ proxy-providers:
     type: http
     url: http://192.0.2.10/sub
     path: ./providers/http-p.yaml
+    filter: "(?i)^REMOTE"
+  filtered-p:
+    type: inline
+    filter: "JP`HK"
+    exclude-filter: "expire"
+    payload:
+      - {name: HK 01, type: ss, server: 192.0.2.3, port: 8388, cipher: aes-128-gcm, password: pw}
+      - {name: HK 02, type: ss, server: 192.0.2.4, port: 8388, cipher: aes-128-gcm, password: pw}
+      - {name: US 01, type: ss, server: 192.0.2.5, port: 8388, cipher: aes-128-gcm, password: pw}
+      - {name: JP 01, type: ss, server: 192.0.2.6, port: 8388, cipher: aes-128-gcm, password: pw}
+      - {name: HK 01, type: ss, server: 192.0.2.7, port: 8388, cipher: aes-128-gcm, password: pw}
+      - {name: HK 03 expire, type: ss, server: 192.0.2.8, port: 8388, cipher: aes-128-gcm, password: pw}
+  bad-filter-p:
+    type: inline
+    filter: "("
+    payload:
+      - {name: bad-ss, type: ss, server: 192.0.2.9, port: 8388, cipher: aes-128-gcm, password: pw}
   file-p:
     type: file
     path: ./providers/local.yaml
@@ -60,14 +79,17 @@ rules:
 )";
     std::vector<Proxy> nodes;
     explodeConfContent(config, nodes);
-    if (nodes.size() != 3)
-        return fail("expected 3 nodes, got " + std::to_string(nodes.size()));
-    if (nodes[0].Remark != "direct-ss")
-        return fail("expected direct-ss first, got " + nodes[0].Remark);
-    if (nodes[1].Remark != "inline-ss" || nodes[1].Group != "inline-p")
-        return fail("expected inline-ss in group inline-p, got " + nodes[1].Remark + " / " + nodes[1].Group);
-    if (nodes[2].Remark != "remote-ss" || nodes[2].Group != "http-p")
-        return fail("expected remote-ss in group http-p, got " + nodes[2].Remark + " / " + nodes[2].Group);
+    std::string got;
+    for (const Proxy &x : nodes)
+        got += x.Group + "/" + x.Remark + "/" + x.Hostname + ";";
+    const std::string expected = std::string(SS_DEFAULT_GROUP) + "/direct-ss/192.0.2.1;"
+                                 "inline-p/inline-ss/192.0.2.2;"
+                                 "http-p/remote-ss/;"
+                                 "filtered-p/JP 01/192.0.2.6;"
+                                 "filtered-p/HK 01/192.0.2.3;"
+                                 "filtered-p/HK 02/192.0.2.4;";
+    if (got != expected)
+        return fail("unexpected nodes:\n  got      " + got + "\n  expected " + expected);
 
     // A provider that points at itself must stop at the nesting limit instead of recursing forever.
     nodes.clear();

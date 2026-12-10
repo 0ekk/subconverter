@@ -1,5 +1,7 @@
-#include <string>
+#include <algorithm>
 #include <map>
+#include <set>
+#include <string>
 
 #include "utils/base64/base64.h"
 #include "utils/defer.h"
@@ -3674,6 +3676,26 @@ std::string extractClashProxySections(const std::string &sub) {
     return sections.empty() ? sub : sections;
 }
 
+// Applies mihomo's provider filters: kept nodes are ordered by filter pattern, nodes matching any
+// exclude pattern are dropped, and repeated names are dropped.
+std::vector<Proxy> filterProviderNodes(const std::vector<Proxy> &nodes, const string_array &filters,
+                                       const string_array &excludes) {
+    std::vector<Proxy> kept;
+    std::set<std::string> names;
+    for (const std::string &pattern : filters.empty() ? string_array{""} : filters) {
+        for (const Proxy &x : nodes) {
+            const auto matches = [&x](const std::string &p) { return regFind(x.Remark, p); };
+            if (std::any_of(excludes.begin(), excludes.end(), matches))
+                continue;
+            if (!pattern.empty() && !matches(pattern))
+                continue;
+            if (names.insert(x.Remark).second)
+                kept.push_back(x);
+        }
+    }
+    return kept;
+}
+
 // Expands mihomo proxy-providers into nodes grouped by provider name.
 // file providers are skipped: their path points at the publisher's disk.
 void explodeClashProviders(const Node &providers, std::vector<Proxy> &nodes) {
@@ -3683,6 +3705,16 @@ void explodeClashProviders(const Node &providers, std::vector<Proxy> &nodes) {
         const std::string name = safe_as<std::string>(entry.first);
         const Node &provider = entry.second;
         const std::string type = safe_as<std::string>(provider["type"]);
+        // Both fields are backtick-separated regex lists; mihomo rejects the provider if one is invalid.
+        const string_array filters = split(safe_as<std::string>(provider["filter"]), "`");
+        const string_array excludes = split(safe_as<std::string>(provider["exclude-filter"]), "`");
+        const auto invalid = [](const std::string &p) { return !regValid(p); };
+        if (std::any_of(filters.begin(), filters.end(), invalid) ||
+            std::any_of(excludes.begin(), excludes.end(), invalid)) {
+            writeLog(0, "Skipping proxy-provider '" + name + "': invalid filter or exclude-filter regex.",
+                     LOG_LEVEL_WARNING);
+            continue;
+        }
         std::vector<Proxy> provider_nodes;
         try {
             if (type == "inline") {
@@ -3698,7 +3730,7 @@ void explodeClashProviders(const Node &providers, std::vector<Proxy> &nodes) {
         } catch (std::exception &e) {
             writeLog(0, "Cannot expand proxy-provider '" + name + "': " + e.what(), LOG_LEVEL_WARNING);
         }
-        for (Proxy &x : provider_nodes) {
+        for (Proxy &x : filterProviderNodes(provider_nodes, filters, excludes)) {
             x.Group = name;
             nodes.emplace_back(std::move(x));
         }
