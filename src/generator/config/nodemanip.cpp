@@ -120,12 +120,18 @@ int addNodes(std::string link, std::vector<Proxy> &allNodes, int groupID,
   }
 
   writeLog(LOG_TYPE_INFO, "Received Link.");
+  // Client import links carry the subscription URL in their url argument.
+  if (startsWith(link, "surge:///install-config") ||
+      startsWith(link, "clash://install-config") ||
+      startsWith(link, "mihomo://install-config"))
+    link = urlDecode(getUrlArg(link, "url"));
+
   if (startsWith(link, "https://t.me/socks") || startsWith(link, "tg://socks"))
     linkType = ConfType::SOCKS;
   else if (startsWith(link, "https://t.me/http") ||
            startsWith(link, "tg://http"))
     linkType = ConfType::HTTP;
-  else if (isLink(link) || startsWith(link, "surge:///install-config"))
+  else if (isLink(link))
     linkType = ConfType::SUB;
   else if (startsWith(link, "Netch://"))
     linkType = ConfType::Netch;
@@ -135,8 +141,6 @@ int addNodes(std::string link, std::vector<Proxy> &allNodes, int groupID,
   switch (linkType) {
   case ConfType::SUB:
     writeLog(LOG_TYPE_INFO, "Downloading subscription data...");
-    if (startsWith(link, "surge:///install-config")) // surge config link
-      link = urlDecode(getUrlArg(link, "url"));
     strSub = webGet(link, proxy, global.cacheSubscription, &extra_headers,
                     request_headers);
     /*
