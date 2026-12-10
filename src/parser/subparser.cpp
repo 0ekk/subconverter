@@ -3064,7 +3064,7 @@ void explodeNetchConf(std::string netch, std::vector<Proxy> &nodes) {
     }
 }
 
-int explodeConfContent(const std::string &content, std::vector<Proxy> &nodes) {
+int explodeConfContent(const std::string &content, std::vector<Proxy> &nodes, const parse_settings *parent) {
     ConfType filetype = ConfType::Unknow;
 
     if (strFind(content, "\"version\""))
@@ -3103,7 +3103,7 @@ int explodeConfContent(const std::string &content, std::vector<Proxy> &nodes) {
             break;
         default:
             //try to parse as a local subscription
-            explodeSub(content, nodes);
+            explodeSub(content, nodes, parent);
     }
 
     return !nodes.empty();
@@ -3636,10 +3636,10 @@ namespace {
 // sub:// links and http proxy-providers can point at each other; this caps how deep nested fetches go.
 constexpr int MAX_NESTED_SUB_DEPTH = 3;
 
-// Downloads a nested subscription and appends its nodes.
-// TODO(tech-debt): nested fetches ignore proxy_subscription and the caller's request headers;
-// see docs/plans/2026-12-10-clash-proxy-providers.md.
-void addNestedSubNodes(const std::string &url, std::vector<Proxy> &nodes) {
+// Downloads a nested subscription and appends its nodes, through the parent fetch's proxy.
+// Nested URLs come from subscription content, so of the client's headers only User-Agent follows
+// them: publishers pick the config format by it.
+void addNestedSubNodes(const std::string &url, std::vector<Proxy> &nodes, const parse_settings *parent) {
     static thread_local int depth = 0;
     if (depth >= MAX_NESTED_SUB_DEPTH) {
         writeLog(0, "Nested subscription depth limit reached, skipping: " + url, LOG_LEVEL_WARNING);
@@ -3648,9 +3648,15 @@ void addNestedSubNodes(const std::string &url, std::vector<Proxy> &nodes) {
     ++depth;
     defer(--depth)
 
-    std::string proxy, subInfo;
+    std::string proxy = parent && parent->proxy ? *parent->proxy : "", subInfo;
     string_array exclude_remarks, include_remarks;
     RegexMatchConfigs stream_rules, time_rules;
+    string_icase_map request_header;
+    if (parent && parent->request_header) {
+        auto ua = parent->request_header->find("User-Agent");
+        if (ua != parent->request_header->end())
+            request_header.emplace("User-Agent", ua->second);
+    }
 
     parse_settings settings;
     settings.proxy = &proxy;
@@ -3660,6 +3666,7 @@ void addNestedSubNodes(const std::string &url, std::vector<Proxy> &nodes) {
     settings.stream_rules = &stream_rules;
     settings.time_rules = &time_rules;
     settings.authorized = false;
+    settings.request_header = &request_header;
 
     if (addNodes(url, nodes, 0, settings) == -1) {
         writeLog(0, "The following link doesn't contain any valid node info: " + url, LOG_LEVEL_WARNING);
@@ -3698,7 +3705,7 @@ std::vector<Proxy> filterProviderNodes(const std::vector<Proxy> &nodes, const st
 
 // Expands mihomo proxy-providers into nodes grouped by provider name.
 // file providers are skipped: their path points at the publisher's disk.
-void explodeClashProviders(const Node &providers, std::vector<Proxy> &nodes) {
+void explodeClashProviders(const Node &providers, std::vector<Proxy> &nodes, const parse_settings *parent) {
     if (!providers.IsMap())
         return;
     for (const auto &entry : providers) {
@@ -3722,7 +3729,7 @@ void explodeClashProviders(const Node &providers, std::vector<Proxy> &nodes) {
                 payload["proxies"] = provider["payload"];
                 explodeClash(payload, provider_nodes);
             } else if (type == "http") {
-                addNestedSubNodes(safe_as<std::string>(provider["url"]), provider_nodes);
+                addNestedSubNodes(safe_as<std::string>(provider["url"]), provider_nodes, parent);
             } else {
                 writeLog(0, "Skipping proxy-provider '" + name + "' of unsupported type '" + type + "'.",
                          LOG_LEVEL_WARNING);
@@ -3738,15 +3745,15 @@ void explodeClashProviders(const Node &providers, std::vector<Proxy> &nodes) {
 }
 } // namespace
 
-void explodeSubLink(std::string link, std::vector<Proxy> &nodes) {
+void explodeSubLink(std::string link, std::vector<Proxy> &nodes, const parse_settings *parent) {
     link.erase(0, 6);
     if (!(startsWith(link, "http://") || startsWith(link, "https://"))) {
         link = urlSafeBase64Decode(link);
     }
-    addNestedSubNodes(link, nodes);
+    addNestedSubNodes(link, nodes, parent);
 }
 
-void explodeSub(std::string sub, std::vector<Proxy> &nodes) {
+void explodeSub(std::string sub, std::vector<Proxy> &nodes, const parse_settings *parent) {
     std::stringstream strstream;
     std::string strLink;
     bool processed = false;
@@ -3765,7 +3772,7 @@ void explodeSub(std::string sub, std::vector<Proxy> &nodes) {
                 const bool has_proxies = yamlnode["Proxy"].IsDefined() || yamlnode["proxies"].IsDefined();
                 if (has_proxies)
                     explodeClash(yamlnode, nodes);
-                explodeClashProviders(yamlnode["proxy-providers"], nodes);
+                explodeClashProviders(yamlnode["proxy-providers"], nodes, parent);
                 processed = has_proxies || yamlnode["proxy-providers"].IsDefined();
             }
         }
@@ -3822,11 +3829,11 @@ void explodeSub(std::string sub, std::vector<Proxy> &nodes) {
             if (strLink.empty())
                 continue;
             if (strFind(strLink, "sub://")) {
-                explodeSubLink(strLink, nodes);
+                explodeSubLink(strLink, nodes, parent);
                 continue;
             }
             if (isInstallConfigLink(strLink)) {
-                addNestedSubNodes(strLink, nodes);
+                addNestedSubNodes(strLink, nodes, parent);
                 continue;
             }
             explode(strLink, node);

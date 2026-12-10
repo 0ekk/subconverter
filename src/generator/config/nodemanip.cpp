@@ -155,7 +155,7 @@ int addNodes(std::string link, std::vector<Proxy> &allNodes, int groupID,
     */
     if (!strSub.empty()) {
       writeLog(LOG_TYPE_INFO, "Parsing subscription data...");
-      if (explodeConfContent(strSub, nodes) == 0) {
+      if (explodeConfContent(strSub, nodes, &parse_set) == 0) {
         writeLog(LOG_TYPE_ERROR, "Invalid subscription: '" + link + "'!");
         return -1;
       }

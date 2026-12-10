@@ -5,6 +5,8 @@
 
 #include "config/proxy.h"
 
+struct parse_settings;
+
 enum class ConfType {
     Unknow,
     SS,
@@ -139,10 +141,11 @@ void explode(const std::string &link, Proxy &node);
 
 void explodeSSD(std::string link, std::vector<Proxy> &nodes);
 
-void explodeSub(std::string sub, std::vector<Proxy> &nodes);
+// parent: settings of the fetch that produced the content; nested fetches reuse its proxy and User-Agent.
+void explodeSub(std::string sub, std::vector<Proxy> &nodes, const parse_settings *parent = nullptr);
 
 int explodeConf(const std::string &filepath, std::vector<Proxy> &nodes);
 
-int explodeConfContent(const std::string &content, std::vector<Proxy> &nodes);
+int explodeConfContent(const std::string &content, std::vector<Proxy> &nodes, const parse_settings *parent = nullptr);
 
 #endif // SUBPARSER_H_INCLUDED

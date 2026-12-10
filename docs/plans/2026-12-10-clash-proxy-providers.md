@@ -48,6 +48,10 @@ dropped, and a config with providers only returned "No nodes were found!".
 
 ## Tech debt
 
+Resolved on 2026-12-11: nested fetches now inherit the proxy and the
+client's User-Agent; see "Nested fetches inherit the proxy and User-Agent"
+below. The original record:
+
 - What was cut: nested fetches (`sub://` links and http providers) use a
   direct connection and subconverter's default User-Agent. They ignore
   `proxy_subscription` and the request headers that the top-level fetch
@@ -101,3 +105,44 @@ dropped, and a config with providers only returned "No nodes were found!".
 | `proxy-providers` only | vless-reality, tuic1 |
 | first input with `include=!!GROUP=my-inline` | inline-hy2 |
 | http provider with `filter: "(?i)TUIC"` + inline provider with ``filter: "香港`日本"`` and `exclude-filter: "过期"` | tuic1, then the 香港 node, then the 日本 node; the 美国 and 过期 nodes are dropped |
+
+### Nested fetches inherit the proxy and User-Agent (2026-12-11)
+
+Rationale: some providers pick the response by User-Agent. One answered
+subconverter's User-Agent with a 623-byte placeholder config (one socks5 node
+at 127.0.0.1) and `clash.meta` / `mihomo` User-Agents with the full config.
+An import-link line inside a subscription therefore yielded only the
+placeholder node, while the same URL in `url=` worked, because the top-level
+fetch forwards the client's headers.
+
+Decisions:
+
+- `explodeConfContent` and `explodeSub` take an optional
+  `const parse_settings *parent`. `addNodes` passes its own settings;
+  `explodeSub` hands them to `explodeSubLink`, `explodeClashProviders` and
+  `addNestedSubNodes`.
+- A nested fetch uses the parent's proxy (`proxy_subscription`) and, of the
+  client's headers, only `User-Agent`. Nested URLs come from subscription
+  content, so cookies or authorization headers sent to subconverter must not
+  reach them.
+- Without a parent (local files, tests), nested fetches use a direct
+  connection and the default User-Agent, as before.
+
+Impact: http providers, `sub://` lines and import-link lines are fetched
+through `proxy_subscription` with the client's User-Agent, and each nested
+level passes both on.
+
+Verification:
+
+- `tests/clash_proxy_providers.cpp`: without a parent the nested fetch gets no
+  headers and no proxy; with a parent holding a proxy, `user-agent: clash.meta`
+  and a `Cookie`, it gets the proxy and only `User-Agent: clash.meta`. Both
+  tests (`clash_proxy_providers`, `xhttp_vless_parse`) exit 0.
+- Live: `build/subconverter` requested with `-A clash.meta` and
+  `-H 'Cookie: session=1'` for a base64 subscription with a
+  `clash://install-config` line and for a YAML with an http provider; a
+  header-echo server saw `User-Agent: clash.meta` and no `Cookie` on both
+  nested requests.
+- The provider above, fetched through a deployed instance with `url=` (client
+  headers forwarded): `clash.meta` and `mihomo/1.19.0` User-Agents returned
+  60 nodes; subconverter's own User-Agent returned the single placeholder node.

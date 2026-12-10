@@ -16,10 +16,14 @@ static const std::string LOOP_YAML = R"(proxy-providers:
     url: http://192.0.2.10/loop
 )";
 static int loop_fetches = 0;
+static string_icase_map forwarded_headers;
+static std::string forwarded_proxy;
 
 // Stands in for the network: http proxy-providers reach this through the nested subscription fetch.
-int addNodes(std::string link, std::vector<Proxy> &nodes, int, parse_settings &) {
+int addNodes(std::string link, std::vector<Proxy> &nodes, int, parse_settings &settings) {
     if (link == REMOTE_URL) {
+        forwarded_headers = *settings.request_header;
+        forwarded_proxy = *settings.proxy;
         for (const char *remark : {"remote-ss", "other-ss"}) {
             Proxy node;
             node.Type = ProxyType::Shadowsocks;
@@ -90,6 +94,21 @@ rules:
                                  "filtered-p/HK 02/192.0.2.4;";
     if (got != expected)
         return fail("unexpected nodes:\n  got      " + got + "\n  expected " + expected);
+    if (!forwarded_headers.empty() || !forwarded_proxy.empty())
+        return fail("expected no headers and no proxy for a nested fetch without a parent");
+
+    // Nested fetches keep the parent's proxy and the client's User-Agent, and drop its other headers.
+    std::string parent_proxy = "http://192.0.2.99:8080";
+    string_icase_map parent_headers{{"user-agent", "clash.meta"}, {"Cookie", "session=1"}};
+    parse_settings parent;
+    parent.proxy = &parent_proxy;
+    parent.request_header = &parent_headers;
+    nodes.clear();
+    explodeConfContent(config, nodes, &parent);
+    const auto ua = forwarded_headers.find("User-Agent");
+    if (forwarded_proxy != parent_proxy || forwarded_headers.size() != 1 || ua == forwarded_headers.end() ||
+        ua->second != "clash.meta")
+        return fail("expected the parent's proxy and only its User-Agent in the nested fetch");
 
     // A provider that points at itself must stop at the nesting limit instead of recursing forever.
     nodes.clear();
